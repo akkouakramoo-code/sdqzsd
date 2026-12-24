@@ -31,10 +31,6 @@ const DEFAULT_SYSTEM_INSTRUCTION =
 
 const MAX_KEY_SLOTS = 100;
 const KEY_COOLDOWN_MS = 60_000;
-const KEYS_FILE_PATH = path.resolve(
-  __dirname,
-  process.env.GEMINI_KEYS_FILE || 'keys.txt',
-);
 
 interface KeySlot {
   index: number;
@@ -43,14 +39,63 @@ interface KeySlot {
   client: GoogleGenAI;
 }
 
+function normalizeKeyEntry(rawLine: string): string {
+  // Strip inline # comments
+  let value = rawLine.replace(/#.*$/, '').trim();
+  if (!value) return '';
+
+  // Allow KEY=value lines (e.g. copied from .env)
+  const eqMatch = /^[A-Za-z_][A-Za-z0-9_]*\s*=\s*(.+)$/.exec(value);
+  if (eqMatch) {
+    value = eqMatch[1].trim();
+  }
+
+  // Strip surrounding single or double quotes
+  if (
+    (value.startsWith('"') && value.endsWith('"')) ||
+    (value.startsWith("'") && value.endsWith("'"))
+  ) {
+    value = value.slice(1, -1).trim();
+  }
+
+  // Skip empty or obvious placeholder text
+  const upper = value.toUpperCase();
+  if (
+    !value ||
+    upper === 'MY_GEMINI_API_KEY' ||
+    upper.startsWith('PASTE_KEY') ||
+    upper.startsWith('YOUR_KEY') ||
+    upper.startsWith('YOUR_API_KEY')
+  ) {
+    return '';
+  }
+
+  return value;
+}
+
+function resolveKeysFilePath(): string {
+  const configured = process.env.GEMINI_KEYS_FILE || 'keys.txt';
+  const nextToServer = path.resolve(__dirname, configured);
+  if (fs.existsSync(nextToServer)) return nextToServer;
+  const inCwd = path.resolve(process.cwd(), configured);
+  if (fs.existsSync(inCwd)) return inCwd;
+  return nextToServer;
+}
+
 function readKeysFromFile(filePath: string): string[] {
   try {
     if (!fs.existsSync(filePath)) return [];
     const raw = fs.readFileSync(filePath, 'utf8');
-    return raw
-      .split(/[\r\n,;]+/)
-      .map((line) => line.replace(/#.*$/, '').trim())
-      .filter((k) => k.length > 0);
+    const results: string[] = [];
+    for (const line of raw.split(/\r?\n/)) {
+      const withoutComment = line.replace(/#.*$/, '').trim();
+      if (!withoutComment) continue;
+      for (const part of withoutComment.split(/[,;]+/)) {
+        const cleaned = normalizeKeyEntry(part);
+        if (cleaned) results.push(cleaned);
+      }
+    }
+    return results;
   } catch {
     return [];
   }
@@ -68,7 +113,8 @@ function buildKeyPool(): KeySlot[] {
   const rawKeys: string[] = [];
 
   // 1. Optional local keys.txt (or GEMINI_KEYS_FILE) - preserves duplicates & exact order
-  const fileKeys = readKeysFromFile(KEYS_FILE_PATH);
+  const filePath = resolveKeysFilePath();
+  const fileKeys = readKeysFromFile(filePath);
   if (fileKeys.length > 0) {
     rawKeys.push(...fileKeys);
   }
@@ -78,7 +124,7 @@ function buildKeyPool(): KeySlot[] {
   if (typeof listEnv === 'string' && listEnv.trim().length > 0) {
     const parts = listEnv
       .split(/[\r\n,;]+/)
-      .map((k) => k.trim())
+      .map(normalizeKeyEntry)
       .filter((k) => k.length > 0);
     rawKeys.push(...parts);
   }
@@ -86,18 +132,16 @@ function buildKeyPool(): KeySlot[] {
   // 3. Numbered secrets: GEMINI_API_KEY_1 ... GEMINI_API_KEY_100
   for (let i = 1; i <= MAX_KEY_SLOTS; i++) {
     const numbered = process.env[`GEMINI_API_KEY_${i}`];
-    if (typeof numbered === 'string' && numbered.trim().length > 0) {
-      rawKeys.push(numbered.trim());
+    if (typeof numbered === 'string') {
+      const cleaned = normalizeKeyEntry(numbered);
+      if (cleaned) rawKeys.push(cleaned);
     }
   }
 
   // 4. Fallback to default GEMINI_API_KEY if no pool keys were configured
-  if (
-    rawKeys.length === 0 &&
-    typeof process.env.GEMINI_API_KEY === 'string' &&
-    process.env.GEMINI_API_KEY.trim().length > 0
-  ) {
-    rawKeys.push(process.env.GEMINI_API_KEY.trim());
+  if (rawKeys.length === 0 && typeof process.env.GEMINI_API_KEY === 'string') {
+    const cleaned = normalizeKeyEntry(process.env.GEMINI_API_KEY);
+    if (cleaned) rawKeys.push(cleaned);
   }
 
   return rawKeys.slice(0, MAX_KEY_SLOTS).map((key, index) => ({
@@ -112,12 +156,15 @@ function buildKeyPool(): KeySlot[] {
 }
 
 let keyPool: KeySlot[] = buildKeyPool();
-let lastKeysFileMtime = getFileMtime(KEYS_FILE_PATH);
+let lastKeysFilePath = resolveKeysFilePath();
+let lastKeysFileMtime = getFileMtime(lastKeysFilePath);
 let activeKeyIndex = 0;
 
 function ensureFreshKeyPool(): void {
-  const mtime = getFileMtime(KEYS_FILE_PATH);
-  if (mtime !== lastKeysFileMtime) {
+  const currentPath = resolveKeysFilePath();
+  const mtime = getFileMtime(currentPath);
+  if (currentPath !== lastKeysFilePath || mtime !== lastKeysFileMtime) {
+    lastKeysFilePath = currentPath;
     lastKeysFileMtime = mtime;
     keyPool = buildKeyPool();
     activeKeyIndex = 0;
