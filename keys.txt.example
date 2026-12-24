@@ -1,0 +1,9 @@
+# Copy this file to keys.txt and paste your Gemini API keys below (one per line).
+# Blank lines and # comments are ignored.
+# Up to 100 slots are supported, including duplicate keys in exact order.
+# Changes to keys.txt are picked up automatically without restarting the server.
+# keys.txt is listed in .gitignore so your real keys are never committed.
+
+# MY_GEMINI_API_KEY_1
+# MY_GEMINI_API_KEY_2
+# MY_GEMINI_API_KEY_3

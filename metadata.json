@@ -1,0 +1,6 @@
+{
+  "name": "Cloud GPT",
+  "description": "Fast, thoughtful AI chat workspace with streaming responses, web search citations, file attachments, and saved conversation history.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
